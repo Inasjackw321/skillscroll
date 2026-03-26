@@ -3,6 +3,7 @@ import FactCard from './components/FactCard.jsx'
 import MathCard from './components/MathCard.jsx'
 import QuizCard from './components/QuizCard.jsx'
 import StatsPanel from './components/StatsPanel.jsx'
+import InstallBanner from './components/InstallBanner.jsx'
 import { loadScores, saveScores, recordEngagement, generateFeed, resetScores } from './algorithm/feed.js'
 import appStyles from './App.module.css'
 
@@ -273,6 +274,9 @@ export default function App() {
           onReset={handleReset}
         />
       )}
+
+      {/* PWA install banner */}
+      <InstallBanner />
     </div>
   )
 }

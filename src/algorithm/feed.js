@@ -1,7 +1,9 @@
 // SkillScroll Feed Algorithm
-// Tracks engagement per category and type, then weights future content accordingly.
+// Combines static content + procedural math for an infinite, weighted feed.
 
-import { facts, mathProblems, quizzes, CATEGORIES } from '../data/content.js'
+import { facts, quizzes, CATEGORIES } from '../data/content.js'
+import { extendedFacts, extendedQuizzes } from '../generators/triviaGenerator.js'
+import { generateMathBatch } from '../generators/mathGenerator.js'
 
 const STORAGE_KEY = 'skillscroll_scores'
 
@@ -26,18 +28,22 @@ export function loadScores() {
       }
     }
   } catch {}
-  return { ...DEFAULT_SCORES, categories: { ...DEFAULT_SCORES.categories }, types: { ...DEFAULT_SCORES.types }, seen: [] }
+  return {
+    ...DEFAULT_SCORES,
+    categories: { ...DEFAULT_SCORES.categories },
+    types: { ...DEFAULT_SCORES.types },
+    seen: [],
+  }
 }
 
 export function saveScores(scores) {
   try {
-    // Keep seen list to last 200 items to avoid infinite growth
-    const trimmed = { ...scores, seen: scores.seen.slice(-200) }
+    const trimmed = { ...scores, seen: scores.seen.slice(-300) }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed))
   } catch {}
 }
 
-// Record an engagement event and update scores
+// Record engagement events and return updated scores
 export function recordEngagement(scores, contentItem, event) {
   const s = {
     ...scores,
@@ -53,7 +59,7 @@ export function recordEngagement(scores, contentItem, event) {
     case 'like':
       s.categories[cat] = (s.categories[cat] || 10) + 4
       s.types[type] = (s.types[type] || 10) + 3
-      s.streak++
+      s.streak = (s.streak || 0) + 1
       break
     case 'dislike':
       s.categories[cat] = Math.max(1, (s.categories[cat] || 10) - 3)
@@ -63,10 +69,10 @@ export function recordEngagement(scores, contentItem, event) {
     case 'correct':
       s.categories[cat] = (s.categories[cat] || 10) + 5
       s.types[type] = (s.types[type] || 10) + 4
-      s.streak++
+      s.streak = (s.streak || 0) + 1
       break
     case 'wrong':
-      s.categories[cat] = (s.categories[cat] || 10) + 1 // still engaged
+      s.categories[cat] = (s.categories[cat] || 10) + 1
       s.types[type] = (s.types[type] || 10) + 1
       break
     case 'skip':
@@ -74,7 +80,6 @@ export function recordEngagement(scores, contentItem, event) {
       s.streak = 0
       break
     case 'read':
-      // Small positive for spending time reading
       s.categories[cat] = (s.categories[cat] || 10) + 1
       break
     default:
@@ -90,69 +95,81 @@ export function recordEngagement(scores, contentItem, event) {
   return s
 }
 
-// Weighted random selection from an array with weight function
-function weightedRandom(items, weightFn) {
-  const weights = items.map(weightFn)
-  const total = weights.reduce((a, b) => a + b, 0)
-  let r = Math.random() * total
-  for (let i = 0; i < items.length; i++) {
-    r -= weights[i]
-    if (r <= 0) return items[i]
-  }
-  return items[items.length - 1]
-}
+// All static content (facts + quizzes from both pools)
+const staticFacts = [...facts, ...extendedFacts]
+const staticQuizzes = [...quizzes, ...extendedQuizzes]
 
-// Generate an infinite feed based on current scores
+/**
+ * Generate a feed batch.
+ * Math problems are always generated fresh (infinite procedural).
+ * Facts and quizzes are pulled from the expanded static pool, with unseen items preferred.
+ * Weighting is applied based on category and type scores.
+ */
 export function generateFeed(scores, count = 10) {
-  const allItems = [...facts, ...mathProblems, ...quizzes]
   const seenSet = new Set(scores.seen)
 
-  // Separate unseen and seen items
-  const unseen = allItems.filter(i => !seenSet.has(i.id))
-  const seen = allItems.filter(i => seenSet.has(i.id))
+  // Weight function: multiply category × type score
+  const weight = (item) =>
+    (scores.categories[item.category] || 10) * (scores.types[item.type] || 10)
 
-  // Weight function: higher score for category + type = more likely
-  const weightFn = (item) => {
-    const catScore = scores.categories[item.category] || 10
-    const typeScore = scores.types[item.type] || 10
-    return catScore * typeScore
+  // How many of each type to include — weighted by type preference
+  const factScore = scores.types.fact || 10
+  const mathScore = scores.types.math || 10
+  const quizScore = scores.types.quiz || 10
+  const typeTotal = factScore + mathScore + quizScore
+
+  const numFacts = Math.max(1, Math.round((factScore / typeTotal) * count))
+  const numQuizzes = Math.max(1, Math.round((quizScore / typeTotal) * count))
+  const numMath = Math.max(1, count - numFacts - numQuizzes)
+
+  // ── Math (always fresh / procedural) ────────────────────────────────────
+  const mathCards = generateMathBatch(numMath)
+
+  // ── Helper: pick N weighted items from a pool ────────────────────────────
+  function pickWeighted(pool, n) {
+    const unseen = pool.filter(i => !seenSet.has(i.id))
+    const source = unseen.length >= n ? unseen : [...pool]
+
+    const result = []
+    const remaining = [...source]
+
+    while (result.length < n && remaining.length > 0) {
+      const total = remaining.reduce((s, i) => s + weight(i), 0)
+      let r = Math.random() * total
+      let chosen = null, idx = -1
+      for (let i = 0; i < remaining.length; i++) {
+        r -= weight(remaining[i])
+        if (r <= 0) { chosen = remaining[i]; idx = i; break }
+      }
+      if (!chosen) { chosen = remaining[0]; idx = 0 }
+      result.push(chosen)
+      remaining.splice(idx, 1)
+    }
+
+    // If we still don't have enough, refill from full pool (recycling)
+    while (result.length < n) {
+      const idx = Math.floor(Math.random() * pool.length)
+      result.push(pool[idx])
+    }
+
+    return result
   }
 
-  const feed = []
-  const usedIds = new Set()
+  const factCards = pickWeighted(staticFacts, numFacts)
+  const quizCards = pickWeighted(staticQuizzes, numQuizzes)
 
-  // Prefer unseen content; fall back to seen when exhausted
-  const pool = unseen.length > 0 ? [...unseen] : [...seen]
-  // Shuffle in some seen content for variety (1 in 5 chance)
-  const combined = pool.map(item => ({ item, w: weightFn(item) }))
+  // ── Interleave the three types for variety ────────────────────────────────
+  const combined = []
+  let fi = 0, mi = 0, qi = 0
 
-  while (feed.length < count) {
-    if (combined.length === 0) {
-      // Reset — all content has been used in this batch
-      allItems.forEach(i => {
-        if (!usedIds.has(i.id)) combined.push({ item: i, w: weightFn(i) })
-      })
-      if (combined.length === 0) break
-    }
-
-    const totalW = combined.reduce((s, x) => s + x.w, 0)
-    let r = Math.random() * totalW
-    let chosen = null
-    let chosenIdx = -1
-    for (let i = 0; i < combined.length; i++) {
-      r -= combined[i].w
-      if (r <= 0) { chosen = combined[i].item; chosenIdx = i; break }
-    }
-    if (!chosen) { chosen = combined[0].item; chosenIdx = 0 }
-
-    if (!usedIds.has(chosen.id)) {
-      feed.push(chosen)
-      usedIds.add(chosen.id)
-    }
-    combined.splice(chosenIdx, 1)
+  while (fi + mi + qi < numFacts + numMath + numQuizzes) {
+    // Cycle: fact → math → quiz → fact → ...  (respects counts)
+    if (fi < numFacts && factCards[fi]) combined.push(factCards[fi++])
+    if (mi < numMath && mathCards[mi]) combined.push(mathCards[mi++])
+    if (qi < numQuizzes && quizCards[qi]) combined.push(quizCards[qi++])
   }
 
-  return feed
+  return combined.slice(0, count)
 }
 
 export function resetScores() {

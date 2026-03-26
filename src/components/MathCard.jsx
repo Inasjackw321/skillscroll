@@ -6,21 +6,32 @@ export default function MathCard({ item, onCorrect, onWrong }) {
   const [input, setInput] = useState('')
   const [status, setStatus] = useState(null) // null | 'correct' | 'wrong'
   const [showHint, setShowHint] = useState(false)
-  const [showExplanation, setShowExplanation] = useState(false)
   const [attempts, setAttempts] = useState(0)
 
   const difficultyColor = { easy: '#66bb6a', medium: '#ffa726', hard: '#ef5350' }
   const color = difficultyColor[item.difficulty] || '#888'
 
+  function normalise(str) {
+    return str.trim().toLowerCase().replace(/\s+/g, '')
+  }
+
   function checkAnswer() {
-    const userVal = parseFloat(input.replace(',', '.'))
-    if (isNaN(userVal)) return
+    const raw = input.trim()
+    if (!raw) return
 
     let correct = false
-    if (item.acceptRange) {
-      correct = userVal >= item.acceptRange[0] && userVal <= item.acceptRange[1]
+
+    if (item.isText) {
+      // Text answers: fraction, ratio, yes/no — normalise and compare
+      correct = normalise(raw) === normalise(String(item.answer))
     } else {
-      correct = Math.abs(userVal - item.answer) < 0.01
+      const userVal = parseFloat(raw.replace(',', '.'))
+      if (isNaN(userVal)) return
+      if (item.acceptRange) {
+        correct = userVal >= item.acceptRange[0] && userVal <= item.acceptRange[1]
+      } else {
+        correct = Math.abs(userVal - item.answer) < 0.01
+      }
     }
 
     setAttempts(a => a + 1)
@@ -39,6 +50,8 @@ export default function MathCard({ item, onCorrect, onWrong }) {
   }
 
   const solved = status === 'correct'
+  const inputType = item.isText ? 'text' : 'number'
+  const placeholder = item.isText ? 'Your answer...' : 'Enter a number...'
 
   return (
     <div className={styles.card} style={{ '--accent': color }}>
@@ -54,13 +67,16 @@ export default function MathCard({ item, onCorrect, onWrong }) {
         {!solved ? (
           <div className={mathStyles.inputArea}>
             <input
-              type="number"
+              type={inputType}
               className={`${mathStyles.answerInput} ${status === 'wrong' ? mathStyles.shake : ''}`}
-              placeholder="Your answer..."
+              placeholder={placeholder}
               value={input}
               onChange={e => { setInput(e.target.value); setStatus(null) }}
               onKeyDown={handleKey}
               step="any"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
             />
             <button className={mathStyles.submitBtn} onClick={checkAnswer}>
               Check ✓
@@ -73,7 +89,9 @@ export default function MathCard({ item, onCorrect, onWrong }) {
         )}
 
         {status === 'wrong' && (
-          <p className={mathStyles.wrongMsg}>Not quite — try again! {attempts >= 2 && '(Hint revealed below)'}</p>
+          <p className={mathStyles.wrongMsg}>
+            Not quite — try again!{attempts >= 2 ? ' (Hint below 👇)' : ''}
+          </p>
         )}
 
         {showHint && !solved && (
@@ -83,10 +101,7 @@ export default function MathCard({ item, onCorrect, onWrong }) {
         )}
 
         {!showHint && !solved && (
-          <button
-            className={mathStyles.hintBtn}
-            onClick={() => setShowHint(true)}
-          >
+          <button className={mathStyles.hintBtn} onClick={() => setShowHint(true)}>
             Show hint
           </button>
         )}
@@ -100,7 +115,7 @@ export default function MathCard({ item, onCorrect, onWrong }) {
 
       <div className={styles.actions}>
         <div className={mathStyles.attemptsBadge}>
-          {attempts === 0 ? 'No attempts yet' : `${attempts} attempt${attempts > 1 ? 's' : ''}`}
+          {attempts === 0 ? 'New problem!' : `${attempts} attempt${attempts > 1 ? 's' : ''}`}
         </div>
       </div>
     </div>
